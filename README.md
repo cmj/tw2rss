@@ -12,8 +12,11 @@ Files: `tw2rss` (CGI), `tw2rss-server.py` (standalone server), `tw2rss_core.py` 
 | `?user=nasa&replies=only` | replies only                      |
 | `?user=nasa&retweets=1`   | retweets only                     |
 | `&limit=N`                | 1-100 (X serves ~20 per page)     |
+| `&d=nitter.local`         | domain used for tweet links (alias `domain=`) |
 
 `type=tweets|all|replies|retweets` also works and wins over the other params.
+
+`d=n` gives `http://n/user/status/123`; `d=nitter.local` gives `http://nitter.local/...`; use `d=https://nitter.local` for https (a `:port` is fine too); use `d=https://x.com` to use main site.  Default is `http://nitter` (or `TWEET_URL`).
 
 ## Sessions
 

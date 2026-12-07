@@ -10,6 +10,8 @@ Feeds (selected with URL params):
     ?user=nasa&retweets=1           retweets only    (UserRepostsTimeline)
     ?user=nasa&type=tweets|all|replies|retweets     same thing, explicit
     &limit=N                        1..100 (X returns one page, max ~20)
+    &d=nitter.local                 domain for the tweet links (alias: domain=); default http://nitter
+                                    d=host -> http://host, d=https://host keeps https
 
 Sessions (sessions.jsonl, one JSON object per line), first match wins:
 
@@ -19,8 +21,7 @@ Sessions (sessions.jsonl, one JSON object per line), first match wins:
     4. $AUTH_TOKENS (comma separated auth_tokens, legacy fallback)
 
 Entries look like
-    {"kind":"cookie","username":"x","id":"123","auth_token":"..","ct0":".."}
-
+    {"kind":"cookie","username":"x","id":"123","auth_token":"..","ct0":"..","suspended":"true"}
 Suspended accounts are fine for timeline requests, so they stay in the pool.
 """
 
@@ -331,15 +332,13 @@ def _brief(result, with_quote=True):
     quoted = None
     if with_quote:
         quoted = _brief((result.get('quoted_status_result') or {}).get('result'), with_quote=False)
-    tid = leg.get('id_str')
     return {
-        'id': tid,
+        'id': leg.get('id_str'),
         'user_id': u['id'],
         'username': u['username'],
         'name': u['name'],
         'content': _full_text(result),
         'media': (leg.get('extended_entities') or {}).get('media', []),
-        'tweet_url': f"{TWEET_URL}/{u['username']}/status/{tid}",
         'quoted': quoted,
     }
 
@@ -466,16 +465,35 @@ def render_media(media_list):
     return ''.join(html)
 
 
-def _blockquote(b, extra=''):
-    return (f'<blockquote><b><a href="{b["tweet_url"]}">{b["name"]} @{b["username"]}</a></b><br/>'
+def _turl(base, b):
+    return f"{base}/{b['username']}/status/{b['id']}"
+
+
+def _blockquote(b, base, extra=''):
+    return (f'<blockquote><b><a href="{_turl(base, b)}">{b["name"]} @{b["username"]}</a></b><br/>'
             f'{linkify(b["content"])}{render_media(b["media"])}{extra}</blockquote>')
 
 
-def _quote_html(b):
-    return _blockquote(b) if b else ''
+def _quote_html(b, base):
+    return _blockquote(b, base) if b else ''
 
 
-def build_rss(username, items, label=''):
+_BASE_RE = re.compile(r'^https?://[A-Za-z0-9._-]+(:\d{1,5})?$')
+
+
+def normalize_base(value):
+    """'n' -> http://n, 'nitter.local' -> http://nitter.local, 'https://x.y:8080/' kept."""
+    value = (value or '').strip().rstrip('/')
+    if not value:
+        return TWEET_URL
+    if '://' not in value:
+        value = 'http://' + value
+    if not _BASE_RE.match(value):
+        raise ValueError("'d' must be a hostname (optionally with http(s):// and :port)")
+    return value
+
+
+def build_rss(username, items, label='', base=TWEET_URL):
     parts = []
     for t in items:
         rt = t.get('retweeted')
@@ -483,20 +501,20 @@ def build_rss(username, items, label=''):
             title_text = f"RT @{rt['username']}: {rt['content']}"
             description_html = (
                 f'<p><b>{t["name"]} @{t["username"]}</b> retweeted '
-                f'<a href="{rt["tweet_url"]}"><b>{rt["name"]} @{rt["username"]}</b></a>:</p>'
+                f'<a href="{_turl(base, rt)}"><b>{rt["name"]} @{rt["username"]}</b></a>:</p>'
                 f'<blockquote>{linkify(rt["content"])}{render_media(rt["media"])}'
-                f'{_quote_html(rt["quoted"])}</blockquote>'
+                f'{_quote_html(rt["quoted"], base)}</blockquote>'
             )
         else:
             title_text = t['content']
-            reply_to_html = ''.join(_blockquote(p, _quote_html(p['quoted'])) for p in t.get('reply_to', []))
+            reply_to_html = ''.join(_blockquote(p, base, _quote_html(p['quoted'], base)) for p in t.get('reply_to', []))
             description_html = (f'{reply_to_html}{linkify(t["content"])}{render_media(t["media"])}'
-                                f'{_quote_html(t["quoted"])}')
+                                f'{_quote_html(t["quoted"], base)}')
         parts.append(f"""
     <item>
       <title>{cdata(title_text)}</title>
       <description>{cdata(description_html)}</description>
-      <link>{escape(t['tweet_url'])}</link>
+      <link>{escape(_turl(base, t))}</link>
       <guid isPermaLink="false">{t['id']}</guid>
       <pubDate>{to_rfc822(t['published_at'])}</pubDate>
     </item>""")
@@ -505,7 +523,7 @@ def build_rss(username, items, label=''):
 <rss version="2.0">
   <channel>
     <title>@{escape(username)}{escape(label)}</title>
-    <link>{escape(TWEET_URL)}/{escape(username)}</link>
+    <link>{escape(base)}/{escape(username)}</link>
     <description>Twitter feed for @{escape(username)}{escape(label)}</description>{''.join(parts)}
   </channel>
 </rss>"""
@@ -537,10 +555,11 @@ def handle_request(query_string):
         return _text('400 Bad Request', "'limit' must be an integer")
     try:
         feed = resolve_feed(params)
+        base = normalize_base(params.get('d') or params.get('domain'))
     except ValueError as exc:
         return _text('400 Bad Request', str(exc))
 
-    key = f'{username.lower()}:{limit}:{feed}'
+    key = f'{username.lower()}:{limit}:{feed}:{base}'
     now = time.time()
     hit = cache.get(key)
     if hit and now - hit[0] < CACHE_TTL:
@@ -549,7 +568,7 @@ def handle_request(query_string):
 
     try:
         user, items = get_tweets(username, limit, feed)
-        body = build_rss(user['username'] or username, items, FEEDS[feed]['label']).encode()
+        body = build_rss(user['username'] or username, items, FEEDS[feed]['label'], base).encode()
     except NotFoundError as exc:
         return _text('404 Not Found', str(exc))
     except UpstreamError as exc:
