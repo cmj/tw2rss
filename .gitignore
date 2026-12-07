@@ -1,0 +1,7 @@
+sessions.jsonl
+.sessions.jsonl
+*.jsonl
+ 
+__pycache__/
+*.pyc
+
