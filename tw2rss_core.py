@@ -30,6 +30,7 @@ import logging
 import os
 import random
 import re
+import threading
 import time
 import urllib.parse
 from datetime import datetime
@@ -44,6 +45,10 @@ TWEET_URL = os.environ.get('TWEET_URL', 'http://nitter')  # Nitter instance (or 
 CACHE_TTL = 60
 DEFAULT_LIMIT = 20
 MAX_CACHE_ENTRIES = 500
+# random hold (seconds) before EVERY request to X, so requests never line up with
+# the client's schedule (e.g. an on-the-minute cron). DELAY_MAX=0 disables.
+DELAY_MIN = float(os.environ.get('DELAY_MIN', '2'))
+DELAY_MAX = float(os.environ.get('DELAY_MAX', '10'))
 
 CONFIG = {
     'sessions_file': os.environ.get('SESSIONS_FILE') or None,
@@ -254,8 +259,23 @@ def _headers(session):
 # --------------------------------------------------------------------------
 # API
 # --------------------------------------------------------------------------
+_throttle_lock = threading.Lock()
+
+
+def _throttle():
+    """Jitter, not a minimum gap: every request waits a fresh random time, even the
+    first one (under CGI each hit is a new process, so the first is often the only one)."""
+    if DELAY_MAX <= 0:
+        return
+    with _throttle_lock:  # one sleeper at a time, so concurrent callers stay spaced out
+        delay = random.uniform(max(0.0, min(DELAY_MIN, DELAY_MAX)), DELAY_MAX)
+        log.info('delay %.1fs', delay)
+        time.sleep(delay)
+
+
 def _api_get(url, params, session):
     # plain requests.get on purpose: a Session cookie jar would overwrite our cookie header
+    _throttle()
     t0 = time.monotonic()
     try:
         r = requests.get(url, params=params, headers=_headers(session), timeout=15)
@@ -582,7 +602,7 @@ def handle_request(query_string):
     if len(cache) >= MAX_CACHE_ENTRIES:
         for k in [k for k, (ts, _) in cache.items() if now - ts >= CACHE_TTL] or list(cache)[:50]:
             cache.pop(k, None)
-    cache[key] = (now, body)
+    cache[key] = (time.time(), body)  # TTL starts after the delayed fetch
     return '200 OK', list(RSS_HEADERS), body
 
 
